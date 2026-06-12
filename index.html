@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8" />
+<title>Jump Regia</title>
+<style>
+  body { background: #232323; color: #e8e5dd; font-family: "Segoe UI", Arial, sans-serif; font-size: 14px; margin: 0; padding: 14px; }
+  h1 { font-size: 16px; color: #D4AF37; margin: 0 0 10px; }
+  #stato { font-size: 12px; color: #969696; margin-bottom: 12px; line-height: 1.5; }
+  .ok { color: #7cc043; }
+  .ko { color: #e8553f; }
+  .pers { display: flex; align-items: center; gap: 8px; background: #2e2e2e; border-radius: 8px; padding: 8px 10px; margin-bottom: 6px; }
+  .pers .nome { flex: 1; }
+  button { background: #D4AF37; color: #232323; border: 0; border-radius: 6px; padding: 6px 10px; font-weight: 600; cursor: pointer; }
+  button.off { background: #3d3d3d; color: #d8d8d8; }
+  #nota { font-size: 11px; color: #777; margin-top: 12px; line-height: 1.5; }
+</style>
+</head>
+<body>
+  <h1>🎬 Jump Regia</h1>
+  <div id="stato">Avvio…</div>
+  <div id="lista"></div>
+  <div id="nota">
+    Questa mini-app gira dentro Zoom con i poteri dell'host: mette e toglie
+    l'<b>evidenza per tutti</b> (spotlight). Riceve i comandi dal bus di
+    Jump Live Studio (anche dallo Stream Deck) e si può usare anche a mano
+    dai pulsanti qui sopra.
+  </div>
+<script type="module">
+// === SCHELETRO STRADA A — da completare quando la superficie Zoom Apps ===
+// === sarà attiva sul Marketplace (serve l'URL HTTPS di questa pagina). ===
+import zoomSdk from 'https://appssdk.zoom.us/sdk.module.js';
+
+const stato = document.getElementById('stato');
+const lista = document.getElementById('lista');
+let partecipanti = [];   // da zoomSdk.getMeetingParticipants()
+let inSpotlight = new Set();
+
+function dis(testo, cls) {
+  stato.innerHTML = testo;
+  stato.className = cls || '';
+}
+
+async function avvio() {
+  try {
+    await zoomSdk.config({
+      capabilities: [
+        'getMeetingParticipants',
+        'addParticipantSpotlight',
+        'removeParticipantSpotlights',
+        'getParticipantSpotlights',
+        'onParticipantChange',
+      ],
+    });
+    dis('Collegata a Zoom ✓ — carico i partecipanti…', 'ok');
+    await aggiornaPartecipanti();
+    zoomSdk.onParticipantChange(aggiornaPartecipanti);
+    connectBus();
+  } catch (e) {
+    dis('Errore SDK Zoom: ' + (e.message || e), 'ko');
+  }
+}
+
+async function aggiornaPartecipanti() {
+  try {
+    const r = await zoomSdk.getMeetingParticipants();
+    partecipanti = r.participants || [];
+    try {
+      const s = await zoomSdk.getParticipantSpotlights();
+      inSpotlight = new Set((s.participants || []).map((p) => p.participantUUID));
+    } catch { /* nessuno in evidenza */ }
+    ridisegna();
+  } catch (e) {
+    dis('Partecipanti non leggibili: ' + (e.message || e), 'ko');
+  }
+}
+
+function ridisegna() {
+  lista.innerHTML = '';
+  for (const p of partecipanti) {
+    const row = document.createElement('div');
+    row.className = 'pers';
+    const on = inSpotlight.has(p.participantUUID);
+    row.innerHTML = `<span class="nome"></span><button class="${on ? '' : 'off'}">${on ? 'In evidenza ✓' : 'Spotlight'}</button>`;
+    row.querySelector('.nome').textContent = p.screenName;
+    row.querySelector('button').addEventListener('click', () => toggleSpotlight(p));
+    lista.appendChild(row);
+  }
+}
+
+async function toggleSpotlight(p) {
+  try {
+    if (inSpotlight.has(p.participantUUID)) {
+      await zoomSdk.removeParticipantSpotlights({ participants: [{ participantUUID: p.participantUUID }] });
+    } else {
+      await zoomSdk.addParticipantSpotlight({ participants: [{ participantUUID: p.participantUUID }] });
+    }
+    await aggiornaPartecipanti();
+  } catch (e) {
+    dis('Spotlight fallito: ' + (e.message || e), 'ko');
+  }
+}
+
+// --- Bus di Jump Live Studio: comandi dallo Stream Deck ----------------------
+// {cmd:'spotlight', nome:'…'} / {cmd:'unspotlight', nome|tutti}
+function connectBus() {
+  let ws;
+  try { ws = new WebSocket('ws://127.0.0.1:8766'); } catch { return setTimeout(connectBus, 4000); }
+  ws.onopen = () => dis('Collegata a Zoom ✓ e al bus di Jump ✓', 'ok');
+  ws.onmessage = async (e) => {
+    let m;
+    try { m = JSON.parse(e.data); } catch { return; }
+    if (m.cmd === 'spotlight' && m.nome) {
+      const p = partecipanti.find((x) => x.screenName === m.nome);
+      if (p && !inSpotlight.has(p.participantUUID)) await toggleSpotlight(p);
+    } else if (m.cmd === 'unspotlight') {
+      await zoomSdk.removeParticipantSpotlights({});
+      await aggiornaPartecipanti();
+    }
+  };
+  ws.onclose = () => { dis('Bus di Jump staccato, riprovo…', 'ko'); setTimeout(connectBus, 4000); };
+}
+
+avvio();
+</script>
+</body>
+</html>
